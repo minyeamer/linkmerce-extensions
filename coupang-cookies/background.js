@@ -53,6 +53,10 @@ async function extractCoupangCookies(targetHost) {
     const domain = cookie.domain.replace(/^\./, '');
     return domain === targetHost || (!cookie.hostOnly && targetHost.endsWith('.' + domain));
   });
+  return formatCookieHeader(cookies);
+}
+
+function formatCookieHeader(cookies) {
   // 같은 이름이면 서비스 전용 도메인, 더 구체적인 경로를 우선한다.
   cookies.sort((a, b) => b.domain.length - a.domain.length || b.path.length - a.path.length);
   if (!cookies.length) return null;
@@ -68,6 +72,42 @@ async function extractCoupangCookies(targetHost) {
 
   unique.sort((a, b) => a.name.localeCompare(b.name));
   return unique.map(c => `${c.name}=${c.value}`).join('; ');
+}
+
+async function readAdsCookieHeader(storeId) {
+  const scope = { url: ADS_DASHBOARD_URL, storeId };
+  const cookies = await chrome.cookies.getAll(scope);
+  if (!cookies.some(cookie => cookie.name === 'CAP_AUTH_SESSION' && cookie.value)) return null;
+
+  const aid = await chrome.cookies.get({ ...scope, name: 'aid' });
+  if (!aid?.value) return null;
+
+  return formatCookieHeader([...cookies.filter(cookie => cookie.name !== 'aid'), aid]);
+}
+
+async function collectAdsCookies(wingTabId) {
+  const stores = await chrome.cookies.getAllCookieStores();
+  const store = stores.find(candidate => candidate.tabIds.includes(wingTabId));
+  if (!store) throw new Error('쿠팡 작업 탭의 쿠키 저장소를 찾지 못했습니다.');
+
+  // 이미 광고센터를 연 같은 저장소의 세션을 먼저 사용한다.
+  const openTabs = await chrome.tabs.query({ url: `https://${ADS_HOST}/marketing/dashboard*` });
+  const openDashboard = openTabs.find(tab => tab.status === 'complete' && store.tabIds.includes(tab.id));
+  if (openDashboard) {
+    const header = await readAdsCookieHeader(store.id);
+    if (header) return { header, url: openDashboard.url };
+  }
+
+  const adsResult = await openVerifiedAdsDashboard(wingTabId);
+  try {
+    const header = await readAdsCookieHeader(store.id);
+    if (!header) {
+      throw new Error('광고센터에서 aid와 CAP_AUTH_SESSION을 모두 확인하지 못했습니다. 광고센터 대시보드를 직접 연 뒤 다시 실행하세요.');
+    }
+    return { header, url: adsResult.url };
+  } finally {
+    await chrome.tabs.remove(adsResult.tab.id).catch(() => {});
+  }
 }
 
 /**
@@ -700,22 +740,13 @@ async function extractAndSend() {
         throw new Error('로그인 확인 후 Coupang Wing 쿠키를 찾지 못했습니다.');
       }
 
-      const adsResult = await openVerifiedAdsDashboard(wingTab.id);
-      log.adsUrl = adsResult.url;
-      try {
-        const adsCookieString = await extractCoupangCookies(ADS_HOST);
-        if (!adsCookieString) {
-          throw new Error('광고센터 목표 페이지에서 쿠키를 찾지 못했습니다.');
-        }
-
-        log.wingCookieCount = wingCookieString.split('; ').length;
-        log.adsCookieCount = adsCookieString.split('; ').length;
-        log.cookieCount = log.wingCookieCount + log.adsCookieCount;
-        await sendCookiesToSlack(wingCookieString, 'wing', slackConfig);
-        await sendCookiesToSlack(adsCookieString, 'ads', slackConfig);
-      } finally {
-        await chrome.tabs.remove(adsResult.tab.id).catch(() => {});
-      }
+      const { header: adsCookieString, url: adsUrl } = await collectAdsCookies(wingTab.id);
+      log.adsUrl = adsUrl;
+      log.wingCookieCount = wingCookieString.split('; ').length;
+      log.adsCookieCount = adsCookieString.split('; ').length;
+      log.cookieCount = log.wingCookieCount + log.adsCookieCount;
+      await sendCookiesToSlack(wingCookieString, 'wing', slackConfig);
+      await sendCookiesToSlack(adsCookieString, 'ads', slackConfig);
       log.success = true;
     });
   } catch (e) {
