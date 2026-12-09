@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Coupang Cookies",
-  "version": "1.1.0",
-  "description": "쿠팡 Wing 로그인으로 광고센터까지 확인하고 두 서비스의 쿠키를 Slack에 전송합니다",
+  "version": "1.2.0",
+  "description": "쿠팡 Wing 로그인으로 광고센터까지 확인하고 두 서비스의 쿠키를 쿠키 API에 전송합니다",
   "permissions": [
     "cookies",
     "alarms",
@@ -14,8 +14,6 @@
   "host_permissions": [
     "https://wing.coupang.com/*",
     "https://advertising.coupang.com/*",
-    "https://slack.com/*",
-    "https://files.slack.com/*",
     "https://xauth.coupang.com/*"
   ],
   "background": {
@@ -33,5 +31,8 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "optional_host_permissions": [
+    "https://*/*"
+  ]
 }

@@ -1,27 +1,21 @@
 {
   "manifest_version": 3,
   "name": "네이버 쿠키 업데이트",
-  "version": "0.2.3",
-  "description": "네이버 쿠키를 주기적으로 추출하여 Slack 채널에 전송합니다",
-
+  "version": "0.3.0",
+  "description": "네이버 쿠키를 주기적으로 추출하여 쿠키 API에 전송합니다",
   "permissions": [
     "cookies",
     "alarms",
     "storage",
     "tabs"
   ],
-
   "host_permissions": [
     "https://*.naver.com/*",
-    "http://*.naver.com/*",
-    "https://slack.com/*",
-    "https://files.slack.com/*"
+    "http://*.naver.com/*"
   ],
-
   "background": {
     "service_worker": "background.js"
   },
-
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
@@ -30,10 +24,12 @@
       "128": "icons/icon128.png"
     }
   },
-
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "optional_host_permissions": [
+    "https://*/*"
+  ]
 }

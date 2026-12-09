@@ -1,8 +1,8 @@
 # Naver-Cookies
 
-> 네이버 세션 쿠키를 주기적으로 추출하여 Slack 채널에 텍스트 파일로 업로드하는 크롬 확장 프로그램
+> 네이버 세션 쿠키를 주기적으로 추출하여 HTTPS API로 전송하는 크롬 확장 프로그램
 
-Linux 서버(Airflow 등)에서 네이버 로그인 세션이 필요할 때, 실제 브라우저의 쿠키를 Slack을 통해 공유하여 봇 감지 없이 인증을 유지합니다.
+Linux 서버(Airflow 등)에서 네이버 로그인 세션이 필요할 때, 실제 브라우저의 쿠키를 지정한 API로 보냅니다.
 
 ## 왜 크롬 확장 프로그램인가?
 
@@ -21,12 +21,12 @@ Linux 서버(Airflow 등)에서 네이버 로그인 세션이 필요할 때, 실
 [Service Worker (background.js)]
       │  chrome.cookies API → .naver.com 쿠키 추출
       │  chrome.alarms API → 두 가지 독립 스케줄
-      │   ├─ ALARM_SEND: 탭 새로고침 → 쿠키 추출 → Slack 파일 업로드
+      │   ├─ ALARM_SEND: 탭 새로고침 → 쿠키 추출 → 쿠키 API 전송
       │   └─ ALARM_REFRESH: 탭 새로고침만 (세션 유지용)
-      │  Slack Files API (v2) → 텍스트 파일 업로드
+      │  HTTPS POST → 쿠키 문자열 전송
       ▼
 [Linux 서버 (Airflow)]
-      │  Slack에서 쿠키 파일 다운로드 → 요청 헤더에 주입
+      │  수신한 쿠키 문자열을 지정된 파일에 저장
       ▼
 [네이버 API 호출 성공]
 ```
@@ -37,8 +37,8 @@ Linux 서버(Airflow 등)에서 네이버 로그인 세션이 필요할 때, 실
 
 | 스케줄 | 역할 | 모드 |
 |--------|------|------|
-| **Slack 전송 스케줄** | 탭 새로고침 → 쿠키 추출 → Slack 업로드 | 간격(interval) / 시각(times) |
-| **새로고침 스케줄** | Slack 전송 없이 네이버 탭만 새로고침 | 간격(interval) |
+| **API 전송 스케줄** | 탭 새로고침 → 쿠키 추출 → 쿠키 API 전송 | 간격(interval) / 시각(times) |
+| **새로고침 스케줄** | 쿠키 전송 없이 네이버 탭만 새로고침 | 간격(interval) |
 
 - **간격 모드**: N분마다 반복. 기준 시각(baseTime, HH:MM:SS) 설정으로 발화 시점 정렬 가능
 - **시각 모드**: 지정한 시각(HH:MM)에 one-shot 실행, 완료 후 다음 시각 자동 예약
@@ -51,7 +51,7 @@ Linux 서버(Airflow 등)에서 네이버 로그인 세션이 필요할 때, 실
 
 ### 설정 내보내기 / 불러오기
 
-JSON 파일로 전체 설정(Slack, 전송 스케줄, 새로고침 스케줄)을 내보내고 불러올 수 있습니다. 확장 프로그램 재설치 시 설정을 복원할 때 유용합니다.
+JSON 파일로 API 주소, 파일명과 스케줄 설정을 내보내고 불러올 수 있습니다. 내보낸 JSON에는 API 토큰이 포함됩니다. 이 파일을 불러오면 토큰도 복원됩니다.
 
 ## 설치
 
@@ -70,16 +70,15 @@ JSON 파일로 전체 설정(Slack, 전송 스케줄, 새로고침 스케줄)을
 
 ## 사용 방법
 
-1. **Slack 설정**: Bot Token (`xoxb-...`), Channel ID, 파일명 입력
-   - Bot에 `chat:write`, `files:write` 권한 필요
+1. **API 설정**: 서버 주소와 `/api/cookies/naver`까지의 경로를 API 주소에 입력하고, 파일명에 서버에 등록된 사용자 ID를 입력합니다. 토큰을 입력하면 설정이 자동으로 저장됩니다. 처음 전송할 때 Chrome의 서버 접근 요청을 허용합니다.
 2. **전송 스케줄**: 간격 또는 시각 모드로 자동 전송 주기 설정
-3. **새로고침 스케줄**: Slack 전송 없이 세션 유지용 새로고침 주기 설정
+3. **새로고침 스케줄**: 쿠키 전송 없이 세션 유지용 새로고침 주기 설정
 4. **수동 실행**: "추출 & 전송" 또는 "새로고침만" 버튼으로 즉시 실행
 
 ## 스케줄 설정 형식
 
 ```jsonc
-// Slack 전송 스케줄
+// API 전송 스케줄
 {
   "enabled": true,
   "mode": "interval", // "interval" | "times"
@@ -101,13 +100,15 @@ JSON 파일로 전체 설정(Slack, 전송 스케줄, 새로고침 스케줄)을
 ```
 naver-cookies/
 ├── manifest.json       확장 프로그램 설정
-├── background.js       Service Worker — 쿠키 추출, Slack 업로드, 알람 관리
+├── background.js       Service Worker — 쿠키 추출, 쿠키 API 전송, 알람 관리
 ├── popup.html          팝업 UI 구조
 ├── popup.css           스타일 (네이버 그린 테마)
 ├── popup.js            팝업 이벤트 처리 및 설정 관리
 ├── icons/              icon16 / icon32 / icon48 / icon128 PNG
 └── README.md
 ```
+
+서버의 TLS 인증서는 Chrome에서 신뢰할 수 있어야 합니다.
 
 ## 권한
 
@@ -117,4 +118,5 @@ naver-cookies/
 | `alarms` | 스케줄 알람 등록 |
 | `storage` | 설정 및 실행 로그 저장 |
 | `tabs` | 네이버 탭 새로고침 |
-| `host_permissions` | `*.naver.com`, `slack.com` 접근 |
+| `host_permissions` | `*.naver.com` 접근 |
+| `optional_host_permissions` | 수동 전송 시 지정한 HTTPS 서버 접근 권한 요청 |

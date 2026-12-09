@@ -6,13 +6,15 @@ const $ = id => document.getElementById(id);
 const sendBtn = $('sendBtn');
 const refreshBtn = $('refreshBtn');
 const lastRunStatus = $('lastRunStatus');
-const slackToken = $('slackToken');
-const slackChannel = $('slackChannel');
-const slackFilename = $('slackFilename');
-const slackAdsChannel = $('slackAdsChannel');
-const slackAdsFilename = $('slackAdsFilename');
-const statusBadge = $('statusBadge');
-const versionLabel = document.querySelector('.subtitle');
+const versionLabel = $('versionLabel');
+const apiToken = $('apiToken');
+const wingApiUrl = $('wingApiUrl');
+const wingFilename = $('wingFilename');
+const adsApiUrl = $('adsApiUrl');
+const adsFilename = $('adsFilename');
+
+const apiFields = { token: apiToken, wingApiUrl, wingFilename, adsApiUrl, adsFilename };
+const apiConfigMsg = $('apiConfigMsg');
 
 // 전송 스케줄
 const sendScheduleEnabled = $('sendScheduleEnabled');
@@ -42,7 +44,6 @@ const importConfigBtn = $('importConfigBtn');
 const importConfigInput = $('importConfigInput');
 const configMsg = $('configMsg');
 
-let _slackConfig = { token: '', wingChannel: '', adsChannel: '', wingFilename: '', adsFilename: '' };
 let _sendScheduleConfig = { enabled: false, mode: 'interval', intervalMinutes: 1440, baseTime: '00:00:00', times: [] };
 let _refreshScheduleConfig = { enabled: false, intervalMinutes: 30, baseTime: '00:00:00' };
 
@@ -72,7 +73,7 @@ function toCronHint(minutes, baseTime) {
   return occurrences.slice(0, 6).join('  ') + `  … (${occurrences.length}회/일)`;
 }
 
-/** Slack 전송 스케줄의 크론 힌트를 갱신한다. */
+/** API 전송 스케줄의 크론 힌트를 갱신한다. */
 function updateSendIntervalCron() {
   const mins = Number(sendIntervalInput.value) || 0;
   const base = sendBaseTimeInput.value || '00:00:00';
@@ -104,22 +105,12 @@ function setBadge(text, color) {
 // 초기화
 document.addEventListener('DOMContentLoaded', async () => {
   versionLabel.textContent = `v${chrome.runtime.getManifest().version}`;
-  const [slackRes, sendRes, refreshRes, lastRunRes, lastRefreshRes] = await Promise.all([
-    chrome.runtime.sendMessage({ action: 'getSlackConfig' }),
+  const [sendRes, refreshRes, lastRunRes, lastRefreshRes] = await Promise.all([
     chrome.runtime.sendMessage({ action: 'getSendScheduleConfig' }),
     chrome.runtime.sendMessage({ action: 'getRefreshScheduleConfig' }),
     chrome.runtime.sendMessage({ action: 'getLastRun' }),
     chrome.runtime.sendMessage({ action: 'getLastRefresh' }),
   ]);
-
-  if (slackRes?.config) {
-    _slackConfig = slackRes.config;
-    slackToken.value = _slackConfig.token || '';
-    slackChannel.value = _slackConfig.wingChannel || '';
-    slackFilename.value = _slackConfig.wingFilename || '';
-    slackAdsChannel.value = _slackConfig.adsChannel || '';
-    slackAdsFilename.value = _slackConfig.adsFilename || '';
-  }
 
   if (sendRes?.config) {
     _sendScheduleConfig = sendRes.config;
@@ -150,7 +141,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 /**
- * Slack 전송 스케줄의 모드에 따라 UI 패널을 전환한다.
+ * API 전송 스케줄의 모드에 따라 UI 패널을 전환한다.
  * @param {'interval'|'times'} mode - 전환할 모드
  */
 function applyModeUI(mode) {
@@ -174,7 +165,7 @@ modeTimesBtn.addEventListener('click', () => {
 });
 
 /**
- * Slack 전송 간격 모드의 프리셋 버튼 활성 상태를 갱신한다.
+ * API 전송 간격 모드의 프리셋 버튼 활성 상태를 갱신한다.
  * @param {number} val - 현재 선택된 간격 (분)
  */
 function updateSendPresetBtns(val) {
@@ -212,7 +203,7 @@ sendBaseTimeInput.addEventListener('change', () => {
 sendScheduleEnabled.addEventListener('change', saveSendScheduleConfig);
 
 /**
- * 현재 UI의 Slack 전송 스케줄 설정을 storage에 저장하고 알람을 재설정한다.
+ * 현재 UI의 API 전송 스케줄 설정을 storage에 저장하고 알람을 재설정한다.
  * @returns {Promise<void>}
  */
 async function saveSendScheduleConfig() {
@@ -222,7 +213,7 @@ async function saveSendScheduleConfig() {
   await refreshAlarmDisplay();
 }
 
-/** Slack 전송 시각 목록(time tags)을 현재 설정 기준으로 다시 렌더링한다. */
+/** API 전송 시각 목록(time tags)을 현재 설정 기준으로 다시 렌더링한다. */
 function renderSendTimes() {
   sendTimeTags.innerHTML = '';
   for (const t of _sendScheduleConfig.times) {
@@ -303,26 +294,40 @@ async function saveRefreshScheduleConfig() {
   await refreshAlarmDisplay();
 }
 
-slackToken.addEventListener('change', saveSlackConfig);
-slackChannel.addEventListener('change', saveSlackConfig);
-slackFilename.addEventListener('change', saveSlackConfig);
-slackAdsChannel.addEventListener('change', saveSlackConfig);
-slackAdsFilename.addEventListener('change', saveSlackConfig);
-
-/**
- * Slack 설정 입력값을 storage에 저장한다.
- * @returns {Promise<void>}
- */
-async function saveSlackConfig() {
-  _slackConfig = {
-    token: slackToken.value.trim(),
-    wingChannel: slackChannel.value.trim(),
-    adsChannel: slackAdsChannel.value.trim(),
-    wingFilename: slackFilename.value.trim(),
-    adsFilename: slackAdsFilename.value.trim(),
-  };
-  await chrome.runtime.sendMessage({ action: 'saveSlackConfig', config: _slackConfig });
+function showApiSettings(config) {
+  for (const [key, field] of Object.entries(apiFields)) {
+    field.value = typeof config[key] === 'string' ? config[key] : '';
+  }
 }
+
+function readApiSettings() {
+  return Object.fromEntries(
+    Object.entries(apiFields).map(([key, field]) => [key, field.value.trim()]),
+  );
+}
+
+function persistApiSettings() {
+  pendingApiSave = chrome.storage.local.set({ apiConfig: readApiSettings() });
+  return pendingApiSave;
+}
+
+let pendingApiSave = Promise.resolve();
+for (const field of Object.values(apiFields)) {
+  field.disabled = true;
+  field.addEventListener('input', () => {
+    apiConfigMsg.textContent = '';
+    persistApiSettings().catch(() => {
+      apiConfigMsg.textContent = 'API 설정을 저장하지 못했습니다.';
+    });
+  });
+}
+
+chrome.storage.local.get('apiConfig').then(({ apiConfig }) => {
+  showApiSettings(apiConfig || {});
+  for (const field of Object.values(apiFields)) field.disabled = false;
+}).catch(() => {
+  apiConfigMsg.textContent = 'API 설정을 불러오지 못했습니다.';
+});
 
 /**
  * 현재 등록된 알람 정보를 조회해 다음 실행 시각을 UI에 표시한다.
@@ -350,24 +355,33 @@ async function refreshAlarmDisplay() {
 // 수동 전송
 sendBtn.addEventListener('click', async () => {
   sendBtn.disabled = true;
-  sendBtn.textContent = '\u23f3 \ucd94\ucd9c \uc911...';
-  setBadge('\uc2e4\ud589 \uc911', 'orange');
+  sendBtn.textContent = '⏳ 추출 중...';
+  setBadge('실행 중', 'orange');
 
   try {
-    const res = await chrome.runtime.sendMessage({ action: 'extractAndSend' });
-    if (res?.success) {
-      setBadge('\uc644\ub8cc', 'green');
-      showLastRun(res.data);
-    } else {
-      setBadge('\uc2e4\ud328', 'red');
-      showLastRun({ success: false, error: res?.error || '\uc791\uc5c5 \uc751\ub2f5\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.', timestamp: new Date().toLocaleString('ko-KR') });
+    const config = readApiSettings();
+    validateCookieApiToken(config.token);
+    const urls = [
+      cookieApiEndpoint(config.wingApiUrl, config.wingFilename),
+      cookieApiEndpoint(config.adsApiUrl, config.adsFilename),
+    ];
+    const origins = [...new Set(urls.map(cookieApiPermission))];
+    if (!(await chrome.permissions.request({ origins }))) {
+      throw new Error('API server access was not granted.');
     }
-  } catch (e) {
-    setBadge('\uc2e4\ud328', 'red');
-    showLastRun({ success: false, error: e.message, timestamp: new Date().toLocaleString('ko-KR') });
+
+    await pendingApiSave;
+    const res = await chrome.runtime.sendMessage({ action: 'extractAndSend' });
+    if (!res?.success) throw new Error(res?.error || 'No response from the extension.');
+
+    setBadge('완료', 'green');
+    showLastRun(res.data);
+  } catch (error) {
+    setBadge('실패', 'red');
+    showLastRun({ success: false, error: error.message, timestamp: new Date().toLocaleString('ko-KR') });
   } finally {
     sendBtn.disabled = false;
-    sendBtn.textContent = '\u{1F680} \ucd94\ucd9c & \uc804\uc1a1';
+    sendBtn.textContent = '🚀 추출 & 전송';
   }
 });
 
@@ -401,6 +415,7 @@ refreshBtn.addEventListener('click', async () => {
 
 exportConfigBtn.addEventListener('click', async () => {
   try {
+    await pendingApiSave;
     const res = await chrome.runtime.sendMessage({ action: 'getAllSettings' });
     if (!res?.success) throw new Error(res?.error || '설정 읽기 실패');
 
@@ -437,38 +452,14 @@ importConfigInput.addEventListener('change', async (e) => {
       throw new Error('올바른 설정 파일이 아닙니다');
     }
 
-    // Ads v0.2.x exported a single Slack channel; merge it as the Ads destination.
-    if (/^0\.2\./.test(String(settings._version || '')) && settings.slackConfig?.channel) {
-      const currentRes = await chrome.runtime.sendMessage({ action: 'getSlackConfig' });
-      const current = currentRes?.config || {};
-      settings.slackConfig = {
-        token: current.token || settings.slackConfig.token || '',
-        wingChannel: current.wingChannel || '',
-        adsChannel: settings.slackConfig.channel,
-        wingFilename: current.wingFilename || '',
-        adsFilename: settings.slackConfig.filename || 'coupang_ads_cookies',
-      };
-      delete settings.sendScheduleConfig;
-      delete settings.refreshScheduleConfig;
-    }
-
     const res = await chrome.runtime.sendMessage({ action: 'setAllSettings', settings });
     if (!res?.success) throw new Error(res?.error || '설정 적용 실패');
 
     // UI 즉시 반영
-    if (settings.slackConfig) {
-      _slackConfig = {
-        token: settings.slackConfig.token || '',
-        wingChannel: settings.slackConfig.wingChannel || settings.slackConfig.channel || '',
-        adsChannel: settings.slackConfig.adsChannel || '',
-        wingFilename: settings.slackConfig.wingFilename || settings.slackConfig.filename || '',
-        adsFilename: settings.slackConfig.adsFilename || '',
-      };
-      slackToken.value = _slackConfig.token || '';
-      slackChannel.value = _slackConfig.wingChannel || '';
-      slackFilename.value = _slackConfig.wingFilename || '';
-      slackAdsChannel.value = _slackConfig.adsChannel || '';
-      slackAdsFilename.value = _slackConfig.adsFilename || '';
+    if (settings.apiConfig) {
+      showApiSettings(settings.apiConfig);
+      await persistApiSettings();
+      apiConfigMsg.textContent = apiToken.value ? '' : 'API 토큰을 다시 입력하세요.';
     }
     if (settings.sendScheduleConfig) {
       _sendScheduleConfig = settings.sendScheduleConfig;

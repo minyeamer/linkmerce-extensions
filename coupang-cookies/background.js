@@ -1,11 +1,13 @@
+importScripts('cookie-api.js');
+
 /**
  * Coupang Cookies
  *
  * 역할:
- *  - Wing 로그인 → 광고센터 목표 페이지 검증 → Wing/Ads 쿠키를 별도 Slack 채널에 업로드
+ *  - Wing 로그인 → 광고센터 목표 페이지 검증 → Wing/Ads 쿠키를 각 API 주소로 전송
  *  - 두 가지 독립 스케줄:
- *      - ALARM_SEND: 새로고침 + 추출 + Slack 전송 (간격 또는 시각 모드)
- *      - ALARM_REFRESH: Slack 전송 없이 새로고침만 (간격 모드, 세션 유지용)
+ *      - ALARM_SEND: 새로고침 + 추출 + API 전송 (간격 또는 시각 모드)
+ *      - ALARM_REFRESH: 쿠키 전송 없이 새로고침만 (간격 모드, 세션 유지용)
  *  - 설정 전체 내보내기 / 불러오기 (getAllSettings / setAllSettings)
  *
  * 스케줄 설정 형식:
@@ -608,82 +610,7 @@ async function waitForTabComplete(tabId, timeoutMs, expectedUrl = '', previousUr
   throw new Error('쿠팡 광고센터 페이지 로딩 시간이 초과되었습니다.');
 }
 /**
- * Slack Files API (v2) 2단계 방식으로 텍스트 파일을 채널에 업로드한다.
- * @param {string}      token          - Slack Bot Token (xoxb-...)
- * @param {string}      channel        - 업로드할 채널 ID
- * @param {Uint8Array}  fileBytes      - 업로드할 파일 바이트 배열
- * @param {string}      fname          - 업로드할 파일명
- * @param {string|null} initialComment - 파일과 함께 전송할 메시지 (없으면 null)
- * @returns {Promise<Object>} Slack API completeUploadExternal 응답 객체
- */
-async function uploadFileToSlack(token, channel, fileBytes, fname, initialComment) {
-  const urlRes = await fetch('https://slack.com/api/files.getUploadURLExternal', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Authorization': `Bearer ${token}`,
-    },
-    body: `filename=${encodeURIComponent(fname)}&length=${fileBytes.byteLength}`,
-  });
-  const urlJson = await urlRes.json();
-  if (!urlJson.ok) throw new Error(`getUploadURLExternal 실패: ${urlJson.error}`);
-
-  const formData = new FormData();
-  formData.append('file', new Blob([fileBytes], { type: 'text/plain' }), fname);
-  const uploadRes = await fetch(urlJson.upload_url, { method: 'POST', body: formData });
-  if (!uploadRes.ok) throw new Error(`파일 업로드 실패 (HTTP ${uploadRes.status})`);
-
-  const completeBody = { files: [{ id: urlJson.file_id, title: fname }], channel_id: channel };
-  if (initialComment) completeBody.initial_comment = initialComment;
-  const completeRes = await fetch('https://slack.com/api/files.completeUploadExternal', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Authorization': `Bearer ${token}`,
-    },
-    body: JSON.stringify(completeBody),
-  });
-  const completeJson = await completeRes.json();
-  if (!completeJson.ok) throw new Error(`completeUploadExternal 실패: ${completeJson.error}`);
-
-  console.log(`[BG] Slack 파일 업로드 완료: ${fname} → 채널 ${channel}`);
-  return completeJson;
-}
-
-/**
- * storage의 Slack 설정을 읽어 쿠키 문자열을 텍스트 파일로 업로드한다.
- * Slack 설정이 불완전하면 에러를 throw한다.
- * @param {string} cookieString - 전송할 쿠키 문자열 ('name=value; ...' 형식)
- * @returns {Promise<void>}
- */
-async function sendCookiesToSlack(cookieString, service, slackConfig) {
-  const channel = service === 'wing' ? slackConfig.wingChannel : slackConfig.adsChannel;
-  const configuredFilename = service === 'wing' ? slackConfig.wingFilename : slackConfig.adsFilename;
-  const defaultFilename = service === 'wing' ? 'coupang_wing_cookies' : 'coupang_ads_cookies';
-  if (!slackConfig?.token?.trim() || !channel?.trim()) {
-    const channelName = service === 'wing' ? 'Wing' : '광고센터';
-    throw new Error(`Slack 설정이 완료되지 않았습니다. (${channelName} 채널 ID 필요)`);
-  }
-
-  const token = slackConfig.token.trim();
-  const filename = `${(configuredFilename || '').trim() || defaultFilename}.txt`;
-  const fileBytes = new TextEncoder().encode(cookieString);
-  await uploadFileToSlack(token, channel.trim(), fileBytes, filename, null);
-}
-
-async function getSlackConfig() {
-  const { slackConfig } = await chrome.storage.local.get('slackConfig');
-  return {
-    token: slackConfig?.token || '',
-    wingChannel: slackConfig?.wingChannel || slackConfig?.channel || '',
-    adsChannel: slackConfig?.adsChannel || '',
-    wingFilename: slackConfig?.wingFilename || slackConfig?.filename || 'coupang_wing_cookies',
-    adsFilename: slackConfig?.adsFilename || 'coupang_ads_cookies',
-  };
-}
-
-/**
- * Slack 전송 없이 쿠팡 Wing 탭만 새로고침한다. (세션 유지용)
+ * 쿠키 전송 없이 쿠팡 Wing 탭만 새로고침한다. (세션 유지용)
  * 결과는 storage의 lastRefresh 키에 저장된다.
  * @returns {Promise<{ timestamp: string, type: string, success: boolean, tabFound: boolean, error: string|null }>} 실행 로그
  */
@@ -713,7 +640,7 @@ async function refreshOnly() {
 }
 
 /**
- * Wing 로그인 후 광고센터 목표 URL로 이동해 두 서비스 쿠키를 추출하고 각각 Slack에 전송한다.
+ * Wing 로그인 후 광고센터 목표 URL로 이동해 두 서비스 쿠키를 추출하고 각 API 주소로 전송한다.
  * 결과는 storage의 lastRun 키에 저장된다.
  * @returns {Promise<{ timestamp: string, success: boolean, error: string|null, cookieCount: number }>} 실행 로그
  */
@@ -729,10 +656,10 @@ async function extractAndSend() {
   };
 
   try {
-    const slackConfig = await getSlackConfig();
-    if (!slackConfig.token.trim() || !slackConfig.wingChannel.trim() || !slackConfig.adsChannel.trim()) {
-      throw new Error('Slack 설정에 Bot Token, Wing 채널 ID, 광고센터 채널 ID를 입력하세요.');
-    }
+    const { apiConfig = {} } = await chrome.storage.local.get('apiConfig');
+    validateCookieApiToken(apiConfig.token);
+    const wingEndpoint = cookieApiEndpoint(apiConfig.wingApiUrl, apiConfig.wingFilename);
+    const adsEndpoint = cookieApiEndpoint(apiConfig.adsApiUrl, apiConfig.adsFilename);
 
     await withAuthenticatedCoupangTab(async wingTab => {
       const wingCookieString = await extractCoupangCookies(WING_HOST);
@@ -745,8 +672,8 @@ async function extractAndSend() {
       log.wingCookieCount = wingCookieString.split('; ').length;
       log.adsCookieCount = adsCookieString.split('; ').length;
       log.cookieCount = log.wingCookieCount + log.adsCookieCount;
-      await sendCookiesToSlack(wingCookieString, 'wing', slackConfig);
-      await sendCookiesToSlack(adsCookieString, 'ads', slackConfig);
+      await sendCookieToApi(wingEndpoint, apiConfig.token, wingCookieString);
+      await sendCookieToApi(adsEndpoint, apiConfig.token, adsCookieString);
       log.success = true;
     });
   } catch (e) {
@@ -777,10 +704,10 @@ function nextIntervalTime(minutes, baseTime, now = new Date()) {
 }
 
 /**
- * Slack 전송 스케줄 알람을 설정한다.
+ * API 전송 스케줄 알람을 설정한다.
  * interval 모드에서는 baseTime 기준으로 다음 발화까지의 지연을 계산한다.
  * times 모드에서는 가장 가까운 다음 시각에 one-shot 알람을 설정한다.
- * @param {{ enabled: boolean, mode: 'interval'|'times', intervalMinutes: number, baseTime: string, times: string[] }} config - Slack 전송 스케줄 설정
+ * @param {{ enabled: boolean, mode: 'interval'|'times', intervalMinutes: number, baseTime: string, times: string[] }} config - API 전송 스케줄 설정
  * @returns {Promise<void>}
  */
 async function scheduleSendAlarm(config) {
@@ -896,20 +823,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           break;
         }
 
-        // Slack 설정
-
-        case 'saveSlackConfig': {
-          await chrome.storage.local.set({ slackConfig: request.config });
-          sendResponse({ success: true });
-          break;
-        }
-
-        case 'getSlackConfig': {
-          sendResponse({ success: true, config: await getSlackConfig() });
-          break;
-        }
-
-        // Slack 전송 스케줄 설정
+        // API 전송 스케줄 설정
 
         case 'saveSendScheduleConfig': {
           await chrome.storage.local.set({ sendScheduleConfig: request.config });
@@ -959,14 +873,14 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         // 설정 내보내기 / 불러오기
 
         case 'getAllSettings': {
-          const keys = ['slackConfig', 'sendScheduleConfig', 'refreshScheduleConfig'];
+          const keys = ['apiConfig', 'sendScheduleConfig', 'refreshScheduleConfig'];
           const stored = await chrome.storage.local.get(keys);
           sendResponse({
             success: true,
             settings: {
               _version: chrome.runtime.getManifest().version,
               _exportedAt: new Date().toISOString(),
-              slackConfig: await getSlackConfig(),
+              apiConfig: stored.apiConfig || {},
               sendScheduleConfig: stored.sendScheduleConfig || { enabled: false, mode: 'interval', intervalMinutes: 1440, baseTime: '00:00:00', times: [] },
               refreshScheduleConfig: stored.refreshScheduleConfig || { enabled: false, intervalMinutes: 30, baseTime: '00:00:00' },
             },
@@ -977,7 +891,6 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         case 'setAllSettings': {
           const s = request.settings || {};
           const toSave = {};
-          if (s.slackConfig) toSave.slackConfig = s.slackConfig;
           if (s.sendScheduleConfig) toSave.sendScheduleConfig = s.sendScheduleConfig;
           if (s.refreshScheduleConfig) toSave.refreshScheduleConfig = s.refreshScheduleConfig;
           await chrome.storage.local.set(toSave);
@@ -1010,5 +923,10 @@ async function restoreAlarms() {
   await scheduleRefreshAlarm(refreshScheduleConfig);
 }
 
-chrome.runtime.onInstalled.addListener(restoreAlarms);
+chrome.runtime.onInstalled.addListener(async () => {
+  const activeKeys = ['apiConfig', 'sendScheduleConfig', 'refreshScheduleConfig', 'lastRun', 'lastRefresh'];
+  const stored = await chrome.storage.local.get(null);
+  await chrome.storage.local.remove(Object.keys(stored).filter(key => !activeKeys.includes(key)));
+  await restoreAlarms();
+});
 chrome.runtime.onStartup.addListener(restoreAlarms);

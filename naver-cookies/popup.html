@@ -14,7 +14,7 @@
         <span class="logo">🍪</span>
         <div>
           <h1 class="title">네이버 쿠키 업데이트</h1>
-          <p class="subtitle">v0.2.3</p>
+          <p class="subtitle">v0.3.0</p>
         </div>
       </div>
       <div id="statusBadge" class="badge">대기중</div>
@@ -30,28 +30,28 @@
       <div id="lastRunStatus" class="status-box mt6" style="display:none"></div>
     </section>
 
-    <!-- Slack 설정 -->
+    <!-- API 설정 -->
     <section class="card">
-      <span class="card-title">🔗 Slack 설정</span>
+      <span class="card-title">🔗 쿠키 API 설정</span>
       <div class="form-group">
-        <label for="slackToken">Bot Token</label>
-        <input type="password" id="slackToken" placeholder="xoxb-..." autocomplete="off" spellcheck="false">
+        <label for="apiToken">API 토큰</label>
+        <input type="password" id="apiToken" autocomplete="off" spellcheck="false">
       </div>
       <div class="form-group">
-        <label for="slackChannel">Channel ID</label>
-        <input type="text" id="slackChannel" placeholder="C0XXXXXXXXX" spellcheck="false">
+        <label for="apiUrl">API 주소</label>
+        <input type="url" id="apiUrl" placeholder="https://example.com/api/cookies/naver" spellcheck="false">
       </div>
       <div class="form-group">
-        <label for="slackFilename">파일명 <span class="label-suffix">.txt</span></label>
-        <input type="text" id="slackFilename" placeholder="cookies" spellcheck="false">
+        <label for="filename">파일명</label>
+        <input type="text" id="filename" placeholder="userid" spellcheck="false">
       </div>
-      <p class="text-muted">Bot에 <strong>chat:write</strong>, <strong>files:write</strong> 권한이 필요합니다.</p>
+      <p id="apiConfigMsg" class="text-muted mt6" role="status"></p>
     </section>
 
     <!-- 전송 스케줄 -->
     <section class="card">
       <div class="toggle-row">
-        <span class="card-title" style="margin-bottom:0">⏰ Slack 전송 스케줄</span>
+        <span class="card-title" style="margin-bottom:0">⏰ API 전송 스케줄</span>
         <label class="toggle">
           <input type="checkbox" id="sendScheduleEnabled">
           <span class="toggle-slider"></span>
@@ -106,7 +106,7 @@
         </label>
       </div>
       <div id="refreshBody" class="mt6">
-        <p class="text-muted mb6">Slack 전송 없이 네이버 탭만 새로고침합니다. (세션 유지용)</p>
+        <p class="text-muted mb6">API 전송 없이 네이버 탭만 새로고침합니다. (세션 유지용)</p>
         <div class="preset-row">
           <button class="preset-btn" data-value="15">15분</button>
           <button class="preset-btn" data-value="30">30분</button>
@@ -139,6 +139,7 @@
     </section>
 
   </div>
+  <script src="cookie-api.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
