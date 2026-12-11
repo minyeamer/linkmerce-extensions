@@ -18,12 +18,27 @@ importScripts('cookie-api.js');
 'use strict';
 
 const WING_HOST = 'wing.coupang.com';
+const WING_URL = `https://${WING_HOST}/`;
+const AUTH_HOST = 'xauth.coupang.com';
 const ADS_HOST = 'advertising.coupang.com';
 const ADS_RELAY_URL = 'https://advertising.coupang.com/relay/wing/home?from=WING_LNB';
 const ADS_DASHBOARD_URL = 'https://advertising.coupang.com/marketing/dashboard/sales?off_site_source=wing.lnb.ads_center';
 
 const ALARM_SEND = 'coupang-cookies-send';
 const ALARM_REFRESH = 'coupang-cookies-refresh';
+const LOGIN_SELECTOR = '#kc-login';
+const USERNAME_SELECTOR = '#username';
+const POLL_INTERVAL_MS = 250;
+const AUTOFILL_TIMEOUT_MS = 45_000;
+
+let coupangJob = Promise.resolve();
+
+// 수동 실행과 알람이 같은 프로필의 로그인·광고센터 탭을 동시에 조작하지 않도록 한다.
+function runCoupangJob(task) {
+  const result = coupangJob.then(task);
+  coupangJob = result.catch(() => {});
+  return result;
+}
 
 /**
  * 숫자를 2자리 문자열로 패딩한다.
@@ -119,22 +134,36 @@ async function collectAdsCookies(wingTabId) {
  * desktop window size and position do not affect the target.
  * @param {number} tabId
  * @param {string} selector
+ * @param {string} [loginPageUrl] - When supplied, restrict the click to this login page.
  * @returns {Promise<{ clicked: boolean, reason?: string }>}
  */
-async function clickCoupangElement(tabId, selector) {
+async function clickCoupangElement(tabId, selector, loginPageUrl) {
   const target = { tabId };
   let attached = false;
   try {
     await chrome.debugger.attach(target, '1.3');
     attached = true;
     const expression = `(() => {
+      const expectedUrl = ${JSON.stringify(loginPageUrl || '')};
+      if (expectedUrl && location.href !== expectedUrl) {
+        return { reason: 'login-page-changed' };
+      }
+      if (expectedUrl && ${JSON.stringify(selector === LOGIN_SELECTOR)}) {
+        if (!document.hasFocus()) return { reason: 'login-page-not-focused' };
+        if (!document.querySelector('#username')?.value?.trim() || !document.querySelector('#password')?.value) {
+          return { reason: 'login-fields-empty' };
+        }
+      }
       const elements = [...document.querySelectorAll(${JSON.stringify(selector)})];
       for (const element of elements) {
         if (element.disabled) continue;
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
         if (!rect.width || !rect.height || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        if (expectedUrl && !element.contains(document.elementFromPoint(x, y))) continue;
+        return { x, y };
       }
       return null;
     })()`;
@@ -144,7 +173,7 @@ async function clickCoupangElement(tabId, selector) {
     });
     const point = evaluated?.result?.value;
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
-      return { clicked: false, reason: 'button-not-visible' };
+      return { clicked: false, reason: point?.reason || 'button-not-visible' };
     }
 
     await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
@@ -164,160 +193,126 @@ async function clickCoupangElement(tabId, selector) {
  * @returns {Promise<boolean>} 작업 성공 여부
  */
 async function withAuthenticatedCoupangTab(task) {
-  async function openWingTab() {
-    const newTab = await chrome.tabs.create({ url: `https://${WING_HOST}/`, active: true });
-    await chrome.windows.update(newTab.windowId, { focused: true }).catch(() => {});
-    return newTab;
-  }
-
-  let tab = await openWingTab();
-
-  function isWingRoot(url) {
-    try {
-      const pageUrl = new URL(url);
-      return pageUrl.origin === `https://${WING_HOST}`
-        && pageUrl.pathname === '/'
-        && !pageUrl.search
-        && !pageUrl.hash;
-    } catch {
-      return false;
-    }
-  }
+  let tab;
 
   async function inspectLoginPage() {
-    const [result] = await chrome.scripting.executeScript({
+    const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => ({
         ready: document.readyState === 'complete',
         url: location.href,
-        title: document.title,
+        focused: document.hasFocus(),
         loginButton: Boolean(document.querySelector('#kc-login')),
+        loginFieldsReady: Boolean(document.querySelector('#username') && document.querySelector('#password')),
         usernamePresent: Boolean(document.querySelector('#username')?.value?.trim()),
         passwordPresent: Boolean(document.querySelector('#password')?.value),
         loginButtonDisabled: Boolean(document.querySelector('#kc-login')?.disabled),
         loginError: document.querySelector('[role="alert"], .alert-error, .kc-feedback-text')?.textContent?.trim() || '',
-        bodyText: document.body?.innerText?.slice(0, 500) || '',
       }),
     });
-    if (!result?.result) throw new Error('Coupang 탭의 페이지 상태를 읽을 수 없습니다.');
-    return result.result;
+    if (!injection?.result) throw new Error('Wing 작업 탭의 페이지 상태를 읽을 수 없습니다.');
+    return { ...injection.result, documentId: injection.documentId };
   }
 
-  async function waitForPageState(predicate, timeoutMs, message) {
+  async function waitForPageState(predicate, timeoutMs, timeoutMessage) {
     const deadline = Date.now() + timeoutMs;
-    let inspectFailureSince = 0;
-    let lastInspectError = null;
+    let lastInspectError;
     while (Date.now() < deadline) {
-      let currentTab;
-      try {
-        currentTab = await chrome.tabs.get(tab.id);
-      } catch {
-        throw new Error('The Coupang task tab was closed before the operation finished.');
-      }
+      const currentTab = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!currentTab) throw new Error('작업이 완료되기 전에 Wing 작업 탭이 닫혔습니다.');
       let state = null;
-      if (currentTab.status === 'complete') {
+      const wingPage = currentTab.url?.startsWith(WING_URL);
+      const authPage = currentTab.url?.startsWith(`https://${AUTH_HOST}/`);
+      if (currentTab.status === 'complete' && !currentTab.pendingUrl && (wingPage || authPage)) {
         try {
           state = await inspectLoginPage();
-          inspectFailureSince = 0;
-          lastInspectError = null;
+          lastInspectError = undefined;
         } catch (error) {
-          // Redirects between Wing and xauth can briefly invalidate an injection.
-          // Retry that race, but fail quickly with the actual browser error if it persists.
-          if (!inspectFailureSince) inspectFailureSince = Date.now();
+          // Wing과 인증 페이지 사이에서 이동 중이면 문서가 교체될 수 있다.
           lastInspectError = error;
-          if (Date.now() - inspectFailureSince >= 5_000) {
-            const latestTab = await chrome.tabs.get(tab.id).catch(() => null);
-            throw new Error(`쿠팡 페이지 검사 실패 (${latestTab?.url || 'URL 확인 불가'}): ${error.message}`);
-          }
+        }
+        if (state?.ready && state.url === currentTab.url) {
+          state.wingPage = wingPage && !state.loginButton;
+          const result = await predicate(state, currentTab);
+          if (result) return result;
         }
       }
-      if (state?.ready && predicate(state)) return state;
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS));
     }
+    const message = timeoutMessage();
     throw new Error(lastInspectError ? `${message} 마지막 검사 오류: ${lastInspectError.message}` : message);
   }
 
-  async function navigateBackToWingRoot(state) {
-    if (isWingRoot(state.url)) return state;
+  async function submitLoginWhenReady() {
+    let nextFocusAttempt = 0;
+    let nextUsernameClick = 0;
+    let lastStep = '로그인 입력란 로딩 대기';
+    return waitForPageState(async (state, currentTab) => {
+      if (state.wingPage) return { state };
+      if (!state.loginButton || !state.loginFieldsReady) return null;
 
-    console.log(`[BG] Non-root Coupang page detected (${state.url}); navigating back to Wing root.`);
-    await chrome.tabs.update(tab.id, { url: `https://${WING_HOST}/` });
-    const rootState = await waitForPageState(
-      () => true,
-      25_000,
-      'Wing 루트로 다시 이동했지만 페이지 확인에 실패했습니다.'
-    );
-    if (!isWingRoot(rootState.url)) {
-      throw new Error(`Wing 루트로 다시 이동했지만 다른 페이지가 열렸습니다. (${rootState.url})`);
-    }
-    if (rootState.loginButton) {
-      throw new Error('Wing 루트로 다시 이동한 뒤에도 로그인 화면이 나타났습니다.');
-    }
-    console.log(`[BG] Wing root loaded with the login form absent (${rootState.url}).`);
-    return rootState;
+      const now = Date.now();
+      const windowFocused = state.focused || (await chrome.windows.get(currentTab.windowId).catch(() => null))?.focused;
+      if (!windowFocused || !currentTab.active) {
+        lastStep = 'Wing 작업 탭 포커스 대기';
+        if (now >= nextFocusAttempt) {
+          nextFocusAttempt = now + 3_000;
+          nextUsernameClick = 0;
+          if (!currentTab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+          await chrome.windows.update(currentTab.windowId, { focused: true }).catch(() => {});
+        }
+        return null;
+      }
+
+      if (state.focused && state.usernamePresent && state.passwordPresent) {
+        lastStep = '로그인 버튼 활성화 및 클릭 대기';
+        if (state.loginButtonDisabled) return null;
+        const { clicked } = await clickCoupangElement(tab.id, LOGIN_SELECTOR, state.url);
+        return clicked ? { state, submitted: true } : null;
+      }
+
+      lastStep = `Chrome 자동완성 대기 (아이디 감지=${state.usernamePresent}, 비밀번호 감지=${state.passwordPresent})`;
+      if (now >= nextUsernameClick) {
+        nextUsernameClick = now + 5_000;
+        await clickCoupangElement(tab.id, USERNAME_SELECTOR, state.url);
+      }
+      return null;
+    }, AUTOFILL_TIMEOUT_MS, () => `45초 안에 Wing 로그인 폼을 제출하지 못했습니다. 마지막 상태는 ${lastStep}입니다.`);
   }
 
   try {
-    let initialState = await waitForPageState(
-      () => true,
+    tab = await chrome.tabs.create({ url: WING_URL, active: true });
+    let state = await waitForPageState(
+      page => (page.wingPage || page.loginButton) && page,
       25_000,
-      '쿠팡 탭이 25초 안에 로드되지 않았습니다.'
+      () => '25초 안에 Wing 페이지 또는 로그인 화면을 확인하지 못했습니다.'
     );
-    // The login form is the source of truth. Do not infer login state from a
-    // hostname: Wing redirects logged-out sessions to xauth, and redirects can
-    // change while this temporary tab is loading.
-    if (initialState.loginButton) {
-      if (initialState.loginButtonDisabled) {
-        throw new Error('로그인 페이지는 확인했지만 로그인 버튼이 비활성 상태입니다.');
+    if (state.loginButton) {
+      const login = await submitLoginWhenReady();
+      state = login.state;
+      if (login.submitted) {
+        state = await waitForPageState(page => {
+          if (page.wingPage) return page;
+          if (page.loginButton && page.loginError
+              && (page.documentId !== login.state.documentId || page.loginError !== login.state.loginError)) {
+            throw new Error(page.loginError);
+          }
+          return null;
+        }, 25_000, () => '로그인 버튼을 누른 뒤 25초 안에 Wing으로 돌아오지 못했습니다.');
       }
-
-      // Chrome's password manager does not treat HTMLElement.focus() as a
-      // user gesture. Click the username field through browser input first,
-      // just as when opening the page manually, so native autofill can run.
-      const usernameClick = await clickCoupangElement(tab.id, '#username');
-      if (!usernameClick.clicked) {
-        throw new Error(`로그인 아이디 입력란에 포커스하지 못했습니다. ${usernameClick.reason || ''}`.trim());
-      }
-
-      const autofillDeadline = Date.now() + 10_000;
-      while (Date.now() < autofillDeadline) {
-        const latestState = await inspectLoginPage();
-        initialState = latestState;
-        if (!latestState.loginButton || (latestState.usernamePresent && latestState.passwordPresent)) break;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      if (!initialState.loginButton) {
-        // The user or browser completed login while the form was settling.
-        initialState = await navigateBackToWingRoot(initialState);
-        return await task(tab);
-      }
-      if (!initialState.usernamePresent || !initialState.passwordPresent) {
-        throw new Error(`Chrome 자동완성이 아이디/비밀번호를 채우지 않아 로그인 제출을 중단했습니다. (감지=${initialState.usernamePresent}/${initialState.passwordPresent})`);
-      }
-      console.log(`[BG] Login form detected; dispatching one browser-level #kc-login click (DOM autofill visible=${initialState.usernamePresent}/${initialState.passwordPresent}).`);
-      const clickResult = await clickCoupangElement(tab.id, '#kc-login');
-      if (!clickResult.clicked) {
-        throw new Error(`로그인 버튼을 누르지 못했습니다: ${clickResult.reason || '브라우저 입력 실패'}`);
-      }
-      let loginResult = await waitForPageState(
-        state => !state.loginButton || Boolean(state.loginError),
-        25_000,
-        '로그인 버튼을 눌렀지만 25초 안에 로그인 완료를 확인하지 못했습니다.'
-      );
-      if (loginResult.loginButton) {
-        const autofillState = `자동완성 입력값 감지=${initialState.usernamePresent}/${initialState.passwordPresent}`;
-        throw new Error(`${loginResult.loginError || 'Coupang did not complete the login.'} (${autofillState})`);
-      }
-      loginResult = await navigateBackToWingRoot(loginResult);
-      console.log('[BG] Login form disappeared; continuing after login verification.');
-    } else {
-      console.log('[BG] #kc-login is absent; continuing as an authenticated session.');
-      initialState = await navigateBackToWingRoot(initialState);
     }
 
-    return await task(tab);
+    if (state.url !== WING_URL) {
+      await chrome.tabs.update(tab.id, { url: WING_URL });
+      await waitForPageState(
+        page => page.wingPage && page.url === WING_URL && page,
+        25_000,
+        () => 'Wing 루트 페이지에서 로그인 완료를 확인하지 못했습니다.'
+      );
+    }
+    return await task(await chrome.tabs.get(tab.id));
   } finally {
-    await chrome.tabs.remove(tab.id).catch(() => {});
+    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 
@@ -330,7 +325,8 @@ async function openVerifiedAdsDashboard(wingTabId) {
   const dismissedDialogs = await dismissWingDialogs(wingTabId);
   if (dismissedDialogs) console.log(`[BG] Closed ${dismissedDialogs} Wing dialog(s) before opening Ads Center.`);
 
-  const beforeTabs = await chrome.tabs.query({});
+  const { windowId } = await chrome.tabs.get(wingTabId);
+  const beforeTabs = await chrome.tabs.query({ windowId });
   const beforeIds = new Set(beforeTabs.map(tab => tab.id));
   const linkSelector = `a[href="${ADS_RELAY_URL}"]`;
   let clickResult = { clicked: false, reason: 'click-not-attempted' };
@@ -344,9 +340,13 @@ async function openVerifiedAdsDashboard(wingTabId) {
   if (clickResult.clicked) {
     const tabDeadline = Date.now() + 12_000;
     while (Date.now() < tabDeadline) {
-      const tabs = await chrome.tabs.query({});
-      adsTab = tabs.find(candidate => !beforeIds.has(candidate.id)
-        && /^https:\/\/(advertising\.coupang\.com|xauth\.coupang\.com)\//.test(candidate.url || '')) || null;
+      const tabs = await chrome.tabs.query({ windowId });
+      const newTabs = tabs.filter(candidate => !beforeIds.has(candidate.id));
+      adsTab = newTabs.find(candidate => candidate.openerTabId === wingTabId
+        && [candidate.pendingUrl, candidate.url].some(url => url?.startsWith(`https://${ADS_HOST}/`)
+          || url?.startsWith(`https://${AUTH_HOST}/`)))
+        || newTabs.find(candidate => candidate.openerTabId == null
+          && (candidate.pendingUrl === ADS_RELAY_URL || candidate.url === ADS_RELAY_URL));
       if (adsTab) break;
       await new Promise(resolve => setTimeout(resolve, 250));
     }
@@ -356,7 +356,7 @@ async function openVerifiedAdsDashboard(wingTabId) {
 
   if (!adsTab) {
     console.warn('[BG] Wing did not open an Ads tab; opening the requested dashboard URL directly.');
-    adsTab = await chrome.tabs.create({ url: ADS_DASHBOARD_URL, active: true });
+    adsTab = await chrome.tabs.create({ windowId, url: ADS_DASHBOARD_URL, active: true });
   }
 
   try {
@@ -770,7 +770,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_SEND) {
     console.log('[BG] [SEND] 스케줄 쿠키 추출 & 전송 시작');
     try {
-      await extractAndSend();
+      await runCoupangJob(extractAndSend);
     } catch (e) {
       console.error('[BG] [SEND] 실패:', e.message);
     }
@@ -782,7 +782,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name === ALARM_REFRESH) {
     console.log('[BG] [REFRESH] 스케줄 새로고침 시작');
     try {
-      await refreshOnly();
+      await runCoupangJob(refreshOnly);
     } catch (e) {
       console.error('[BG] [REFRESH] 실패:', e.message);
     }
@@ -798,13 +798,13 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         // 수동 액션
 
         case 'extractAndSend': {
-          const result = await extractAndSend();
+          const result = await runCoupangJob(extractAndSend);
           sendResponse({ success: true, data: result });
           break;
         }
 
         case 'refreshOnly': {
-          const result = await refreshOnly();
+          const result = await runCoupangJob(refreshOnly);
           sendResponse({ success: true, data: result });
           break;
         }
